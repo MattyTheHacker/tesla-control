@@ -1,13 +1,12 @@
 #include "crypto_manager.h"
 #include "psa/crypto.h"
 #include "esp_log.h"
-#include "nvs.h"
-#include "nvs_flash.h"
-#include <string.h>
 
 static const char *TAG = "TESLA_CRYPTO";
 
-// Store the identity in RAM so we can access it quickly during BLE handshakes
+// We define a static ID for our Tesla Key in the Secure Storage (Valid range: 0x01 to 0x3FFFFFFF)
+#define TESLA_KEY_ID 0x1001 
+
 static TeslaIdentity_t g_identity = {0};
 static bool g_is_initialized = false;
 
@@ -24,73 +23,43 @@ esp_err_t crypto_init(void) {
         return ESP_FAIL;
     }
 
-    // 2. Open NVS to check for an existing key
-    nvs_handle_t nvs_handle;
-    esp_err_t err = nvs_open("tesla_kvs", NVS_READWRITE, &nvs_handle);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Error opening NVS handle: %s", esp_err_to_name(err));
-        return err;
-    }
-
-    size_t required_size = ECC_KEY_SIZE;
-    err = nvs_get_blob(nvs_handle, "priv_key", g_identity.private_key, &required_size);
-
-    // Prepare the hardware constraints for the key
-    psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
-    psa_set_key_type(&attributes, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1));
-    psa_set_key_bits(&attributes, 256);
-    psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_EXPORT); 
-
-    psa_key_id_t key_id = 0;
     size_t exported_len = 0;
 
-    // 3. Load or Generate
-    if (err == ESP_OK && required_size == ECC_KEY_SIZE) {
-        ESP_LOGI(TAG, "Found existing Tesla Identity in NVS. Loading...");
-        
-        // Import the saved raw bytes back into the secure hardware enclave
-        status = psa_import_key(&attributes, g_identity.private_key, ECC_KEY_SIZE, &key_id);
-        if (status != PSA_SUCCESS) {
-            ESP_LOGE(TAG, "Failed to import saved key into PSA: %ld", (long)status);
-            nvs_close(nvs_handle);
-            return ESP_FAIL;
-        }
+    // Let's attempt to export the public key using our hardcoded TESLA_KEY_ID.
+    status = psa_export_public_key(TESLA_KEY_ID, g_identity.public_key, ECC_PUB_KEY_SIZE, &exported_len);
+    
+    if (status == PSA_SUCCESS) {
+        ESP_LOGI(TAG, "Found existing encrypted Tesla Identity in Secure Storage.");
     } else {
-        ESP_LOGW(TAG, "No existing key found. Generating a new Tesla Identity...");
+        ESP_LOGW(TAG, "No key found (or error: %ld). Generating new Tesla Identity...", (long)status);
         
-        // Generate a new key in hardware
-        status = psa_generate_key(&attributes, &key_id);
+        // Prepare the hardware constraints for a PERSISTENT key
+        psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+        psa_set_key_type(&attributes, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1));
+        psa_set_key_bits(&attributes, 256);
+        psa_set_key_id(&attributes, TESLA_KEY_ID); // Lock it to this specific ID
+        psa_set_key_lifetime(&attributes, PSA_KEY_LIFETIME_PERSISTENT); // Save to Flash
+        
+        psa_key_id_t newly_generated_id;
+        
+        // Generate and automatically save the key into encrypted storage
+        status = psa_generate_key(&attributes, &newly_generated_id);
         if (status != PSA_SUCCESS) {
-            ESP_LOGE(TAG, "Failed to generate new key: %ld", (long)status);
-            nvs_close(nvs_handle);
+            ESP_LOGE(TAG, "Failed to generate persistent key: %ld", (long)status);
             return ESP_FAIL;
         }
-
-        // Export the private key to our struct so we can save it
-        status = psa_export_key(key_id, g_identity.private_key, ECC_KEY_SIZE, &exported_len);
-        if (status == PSA_SUCCESS) {
-            nvs_set_blob(nvs_handle, "priv_key", g_identity.private_key, ECC_KEY_SIZE);
-            nvs_commit(nvs_handle);
-            ESP_LOGI(TAG, "New private key securely saved to NVS.");
+        
+        ESP_LOGI(TAG, "New Identity successfully locked into Secure Storage.");
+        
+        // Export the PUBLIC Key to our struct so the Bluetooth task can broadcast it later
+        status = psa_export_public_key(TESLA_KEY_ID, g_identity.public_key, ECC_PUB_KEY_SIZE, &exported_len);
+        if (status != PSA_SUCCESS) {
+            ESP_LOGE(TAG, "Failed to export public key after generation: %ld", (long)status);
+            return ESP_FAIL;
         }
-    }
-
-    // 4. Export the Public Key to our struct (we need this to give to the car)
-    // PSA automatically derives the public key from the private key during import/generation
-    status = psa_export_public_key(key_id, g_identity.public_key, ECC_PUB_KEY_SIZE, &exported_len);
-    if (status != PSA_SUCCESS) {
-        ESP_LOGE(TAG, "Failed to export public key: %ld", (long)status);
-        psa_destroy_key(key_id);
-        nvs_close(nvs_handle);
-        return ESP_FAIL;
     }
 
     ESP_LOGI(TAG, "Tesla Crypto Engine Initialized Successfully.");
-
-    // 5. Clean up the hardware enclave reference (we have the bytes in RAM now)
-    psa_destroy_key(key_id);
-    nvs_close(nvs_handle);
-    
     g_is_initialized = true;
     return ESP_OK;
 }

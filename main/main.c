@@ -85,14 +85,24 @@ void telemetry_engine_task(void *pvParameters) {
 
     uint16_t incoming_speed;
 
-    // 5. The new non-blocking RTOS loop
+    // 5. The optimized non-blocking RTOS loop
     while (1) {
-        // The task sleeps completely until the ISR pushes a parsed speed to the queue
+        // The task sleeps completely until AT LEAST ONE CAN frame arrives
         if (xQueueReceive(twai_rx_queue, &incoming_speed, portMAX_DELAY) == pdPASS) {
             
-            // Safely update the global state dictionary
+            // Lock the mutex ONCE
             if (xSemaphoreTake(g_state_mutex, portMAX_DELAY) == pdTRUE) {
+                
+                // Update the state with the first message
                 g_current_vehicle_state.speed_mph = incoming_speed; 
+                
+                // DRAIN THE REST OF THE QUEUE INSTANTLY (0 ticks delay)
+                // This prevents RTOS context thrashing during a 500kbps CAN flood
+                while (xQueueReceive(twai_rx_queue, &incoming_speed, 0) == pdPASS) {
+                    g_current_vehicle_state.speed_mph = incoming_speed; 
+                }
+                
+                // Release the mutex ONCE
                 xSemaphoreGive(g_state_mutex);
             }
         }
@@ -125,8 +135,10 @@ void external_io_task(void *pvParameters) {
             incoming_cmd.action_id = 0x01; // e.g., Set Temp
             incoming_cmd.payload = 70;
             
-            // Route it to the BLE engine
-            xQueueSend(command_queue, &incoming_cmd, portMAX_DELAY);
+            // Route it to the BLE engine// Don't freeze the UI if the Bluetooth stack stalls
+            if (xQueueSend(command_queue, &incoming_cmd, pdMS_TO_TICKS(100)) != pdTRUE) {
+                ESP_LOGW(TAG, "Command Queue FULL! Dropping UI command to prevent deadlock.");
+            }
         }
 
         vTaskDelay(pdMS_TO_TICKS(20)); 
