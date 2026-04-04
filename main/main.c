@@ -4,6 +4,8 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "esp_log.h"
+#include "crypto_manager.h"
+#include "nvs_flash.h"
 
 #include "app_events.h"
 
@@ -164,6 +166,22 @@ void ble_router_task(void *pvParameters) {
 
 /* -------------------------------------------------------------------------- */
 void app_main(void) {
+    ESP_LOGI(TAG, "Booting S3XY Knob Clone...");
+
+    // 1. Initialize NVS (Required for Wi-Fi, BLE, and saving ECC keys)
+    esp_err_t ret = nvs_flash_init();
+    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+      ESP_ERROR_CHECK(nvs_flash_erase());
+      ret = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(ret);
+
+    // 2. Initialize the Tesla Cryptography Engine
+    if (crypto_init() != ESP_OK) {
+        ESP_LOGE(TAG, "Fatal Error: Crypto Engine failed to initialize. Halting.");
+        return; // Halt boot if crypto fails
+    }
+
     // Initialize the thread-safe mutex
     g_state_mutex = xSemaphoreCreateMutex();
     command_queue = xQueueCreate(20, sizeof(GenericCommand_t));

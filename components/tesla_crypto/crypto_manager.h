@@ -5,15 +5,18 @@
 #include "esp_err.h"
 
 #define ECC_KEY_SIZE 32
-#define AES_KEY_SIZE 16
+#define ECC_PUB_KEY_SIZE 65
 
 typedef struct {
     uint8_t private_key[ECC_KEY_SIZE];
-    uint8_t public_key[ECC_KEY_SIZE * 2 + 1]; // Uncompressed P-256
+    uint8_t public_key[ECC_PUB_KEY_SIZE]; // Uncompressed P-256 (0x04 + X + Y)
 } TeslaIdentity_t;
 
-// Initialize the crypto engine and load/gen identity keys
+// Initialize the crypto engine and load/gen identity keys from NVS
 esp_err_t crypto_init(void);
+
+// Get a pointer to the loaded device identity (used by BLE)
+const TeslaIdentity_t* crypto_get_identity(void);
 
 // Generate the shared secret for the session (ECDH)
 esp_err_t crypto_generate_session_key(const uint8_t *vehicle_pub_key, uint8_t *out_session_key);
