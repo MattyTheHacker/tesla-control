@@ -6,6 +6,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
+#define CAN_TX_PIN GPIO_NUM_21
+#define CAN_RX_PIN GPIO_NUM_22
+
 /* -------------------------------------------------------------------------- */
 /* COMMAND RECEPTION (Hardware -> Tesla BLE)                                  */
 /* -------------------------------------------------------------------------- */

@@ -7,33 +7,93 @@
 
 #include "app_events.h"
 
+#include "esp_twai.h"
+#include "esp_twai_onchip.h"
+
 static const char *TAG = "GENERIC_CORE";
 
 QueueHandle_t command_queue;
+QueueHandle_t twai_rx_queue;
 VehicleState_t g_current_vehicle_state = {0};
 SemaphoreHandle_t g_state_mutex;
 
 /* -------------------------------------------------------------------------- */
-/* TELEMETRY ENGINE (Updates the Global State)                                */
+/* TWAI ISR CALLBACK (Fires immediately when a CAN frame arrives)             */
+/* -------------------------------------------------------------------------- */
+bool on_twai_rx_done(twai_node_handle_t node, const twai_rx_done_event_data_t *edata, void *user_ctx) {
+    twai_frame_t rx_msg;
+    BaseType_t task_woken = pdFALSE;
+
+    // Drain the hardware FIFO queue directly from the interrupt
+    while (twai_node_receive_from_isr(node, &rx_msg) == ESP_OK) {
+        
+        // Example: Sniffing a hypothetical Speed CAN ID (e.g., 0x257)
+        // Notice that dlc is now accessed via the .header struct!
+        if (rx_msg.header.id == 0x257 && !rx_msg.header.rtr && rx_msg.header.dlc >= 4) {
+            
+            // Decode the payload
+            uint16_t raw_speed = (rx_msg.buffer[3] << 8) | rx_msg.buffer[2];
+            
+            // Push it to the task queue. This is ISR-safe!
+            xQueueSendFromISR(twai_rx_queue, &raw_speed, &task_woken);
+        }
+    }
+    
+    // Tells FreeRTOS to context switch if the queue woke up a higher-priority task
+    return task_woken == pdTRUE; 
+}
+
+/* -------------------------------------------------------------------------- */
+/* TELEMETRY ENGINE (Updates the Global State via Hardware CAN)               */
 /* -------------------------------------------------------------------------- */
 void telemetry_engine_task(void *pvParameters) {
-    ESP_LOGI(TAG, "Telemetry Engine Started");
-    
-    while (1) {
-        // TODO: Read raw CAN bus frame
-        uint32_t can_id = 0x257; // Example
-        uint16_t raw_speed = 65; // Example parsed data
+    ESP_LOGI(TAG, "Telemetry Engine Started (v6.0 TWAI Event-Driven)");
 
-        // Safely update the global dictionary
-        if (xSemaphoreTake(g_state_mutex, portMAX_DELAY) == pdTRUE) {
-            if (can_id == 0x257) {
-                g_current_vehicle_state.speed_mph = raw_speed;
-            }
-            // Add other CAN ID parsing here...
+    // Initialize the queue that bridges the ISR and this Task
+    twai_rx_queue = xQueueCreate(10, sizeof(uint16_t));
+    twai_node_handle_t node_hdl = NULL;
+
+    // 1. Configure the TWAI driver for 500 kbps (Tesla Powertrain speed)
+    twai_onchip_node_config_t node_config = {
+        .io_cfg.tx = CAN_TX_PIN,
+        .io_cfg.rx = CAN_RX_PIN,
+        .bit_timing.bitrate = 500000,
+        .flags.enable_listen_only = true, // Safe read-only mode
+    };
+
+    // 2. Create the Node (New v6.0 API)
+    if (twai_new_node_onchip(&node_config, &node_hdl) != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to create TWAI node");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    // 3. Register the ISR callback
+    twai_event_callbacks_t cbs = {
+        .on_rx_done = on_twai_rx_done,
+    };
+    twai_node_register_event_callbacks(node_hdl, &cbs, NULL);
+
+    // 4. Start the hardware
+    if (twai_node_enable(node_hdl) != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to enable TWAI node");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    uint16_t incoming_speed;
+
+    // 5. The new non-blocking RTOS loop
+    while (1) {
+        // The task sleeps completely until the ISR pushes a parsed speed to the queue
+        if (xQueueReceive(twai_rx_queue, &incoming_speed, portMAX_DELAY) == pdPASS) {
             
-            xSemaphoreGive(g_state_mutex);
+            // Safely update the global state dictionary
+            if (xSemaphoreTake(g_state_mutex, portMAX_DELAY) == pdTRUE) {
+                g_current_vehicle_state.speed_mph = incoming_speed; 
+                xSemaphoreGive(g_state_mutex);
+            }
         }
-        vTaskDelay(pdMS_TO_TICKS(10)); 
     }
 }
 
