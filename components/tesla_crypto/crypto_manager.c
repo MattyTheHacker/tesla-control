@@ -39,6 +39,8 @@ esp_err_t crypto_init(void) {
         psa_set_key_bits(&attributes, 256);
         psa_set_key_id(&attributes, TESLA_KEY_ID); // Lock it to this specific ID
         psa_set_key_lifetime(&attributes, PSA_KEY_LIFETIME_PERSISTENT); // Save to Flash
+        psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_DERIVE | PSA_KEY_USAGE_SIGN_HASH);
+        psa_set_key_algorithm(&attributes, PSA_ALG_ECDH);
         
         psa_key_id_t newly_generated_id;
         
