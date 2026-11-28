@@ -57,6 +57,5 @@ dkms.conf
 .vscode
 .cache
 build
-dependencies.lock
-aim_config.toml
+eim_config.toml
 managed_components/

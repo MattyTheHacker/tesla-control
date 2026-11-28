@@ -1,6 +1,5 @@
 # Register the Tesla Protobuf sources
-idf_component_register(SRCS "src/vcsec.pb.c"
-                            "src/car_server.pb.c"
-                            "src/signatures.pb.c"
+# All .pb.c files are built, as the messages reference each other across files
+idf_component_register(SRC_DIRS "src"
                        INCLUDE_DIRS "include"
                        REQUIRES nikas-belogolov__nanopb)

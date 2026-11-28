@@ -7,8 +7,8 @@
 #define ECC_KEY_SIZE 32
 #define ECC_PUB_KEY_SIZE 65
 
+// The private key never leaves PSA storage, so only the public key is held here
 typedef struct {
-    uint8_t private_key[ECC_KEY_SIZE];
     uint8_t public_key[ECC_PUB_KEY_SIZE]; // Uncompressed P-256 (0x04 + X + Y)
 } TeslaIdentity_t;
 

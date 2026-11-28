@@ -23,12 +23,18 @@ SemaphoreHandle_t g_state_mutex;
 /* TWAI ISR CALLBACK (Fires immediately when a CAN frame arrives)             */
 /* -------------------------------------------------------------------------- */
 bool on_twai_rx_done(twai_node_handle_t node, const twai_rx_done_event_data_t *edata, void *user_ctx) {
-    twai_frame_t rx_msg;
+    // The driver copies frame data into a buffer we provide (8 bytes = largest classic CAN frame)
+    uint8_t rx_data[8];
+    twai_frame_t rx_msg = {
+        .buffer = rx_data,
+        .buffer_len = sizeof(rx_data),
+    };
     BaseType_t task_woken = pdFALSE;
 
-    // Drain the hardware FIFO queue directly from the interrupt
-    while (twai_node_receive_from_isr(node, &rx_msg) == ESP_OK) {
-        
+    // The driver calls this once per received frame, so read it once.
+    // (Calling receive again returns the same frame, so a loop here never ends.)
+    if (twai_node_receive_from_isr(node, &rx_msg) == ESP_OK) {
+
         // Example: Sniffing a hypothetical Speed CAN ID (e.g., 0x257)
         // Notice that dlc is now accessed via the .header struct!
         if (rx_msg.header.id == 0x257 && !rx_msg.header.rtr && rx_msg.header.dlc >= 4) {
@@ -59,6 +65,8 @@ void telemetry_engine_task(void *pvParameters) {
     twai_onchip_node_config_t node_config = {
         .io_cfg.tx = CAN_TX_PIN,
         .io_cfg.rx = CAN_RX_PIN,
+        .io_cfg.quanta_clk_out = GPIO_NUM_NC,    // Unused. Left at 0 it would drive GPIO0 (the BOOT pin)
+        .io_cfg.bus_off_indicator = GPIO_NUM_NC, // Unused, as above
         .bit_timing.bitrate = 500000,
         .flags.enable_listen_only = true, // Safe read-only mode
     };
@@ -183,8 +191,11 @@ void app_main(void) {
     // 1. Initialize NVS (Required for Wi-Fi, BLE, and saving ECC keys)
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-      ESP_ERROR_CHECK(nvs_flash_erase());
-      ret = nvs_flash_init();
+        // Don't erase NVS automatically: the car key is stored there, so erasing would unpair the device.
+        ESP_LOGE(TAG, "NVS init failed (%s). Not erasing, as that would delete the car key. "
+                      "To reset, run 'idf.py -p PORT erase-flash flash', then pair with the car again. Halting.",
+                 esp_err_to_name(ret));
+        return;
     }
     ESP_ERROR_CHECK(ret);
 
