@@ -59,3 +59,4 @@ dkms.conf
 build
 eim_config.toml
 managed_components/
+main/vehicle_config.h
