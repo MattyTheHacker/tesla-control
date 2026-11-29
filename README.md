@@ -2,7 +2,7 @@
 
 ## Build
 
-Needs ESP-IDF **v6.1.1** for the `esp32` target. Install it with the ESP-IDF Installation Manager (EIM) and pick only the **core** feature.
+Needs ESP-IDF **v6.1.1** for the `esp32s3` target. Install it with the ESP-IDF Installation Manager (EIM) and pick only the **core** feature.
 
 Open an ESP-IDF terminal (EIM creates a shortcut for it), then from the repo folder:
 
