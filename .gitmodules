@@ -1,3 +1,4 @@
 [submodule "components/tesla_ble"]
 	path = components/tesla_ble
 	url = https://github.com/MattyTheHacker/tesla-ble.git
+	branch = idf6-psa
