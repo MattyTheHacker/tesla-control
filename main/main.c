@@ -38,17 +38,17 @@ bool on_twai_rx_done(twai_node_handle_t node, const twai_rx_done_event_data_t *e
         // Example: Sniffing a hypothetical Speed CAN ID (e.g., 0x257)
         // Notice that dlc is now accessed via the .header struct!
         if (rx_msg.header.id == 0x257 && !rx_msg.header.rtr && rx_msg.header.dlc >= 4) {
-            
+
             // Decode the payload
             uint16_t raw_speed = (rx_msg.buffer[3] << 8) | rx_msg.buffer[2];
-            
+
             // Push it to the task queue. This is ISR-safe!
             xQueueSendFromISR(twai_rx_queue, &raw_speed, &task_woken);
         }
     }
-    
+
     // Tells FreeRTOS to context switch if the queue woke up a higher-priority task
-    return task_woken == pdTRUE; 
+    return task_woken == pdTRUE;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -97,19 +97,19 @@ void telemetry_engine_task(void *pvParameters) {
     while (1) {
         // The task sleeps completely until AT LEAST ONE CAN frame arrives
         if (xQueueReceive(twai_rx_queue, &incoming_speed, portMAX_DELAY) == pdPASS) {
-            
+
             // Lock the mutex ONCE
             if (xSemaphoreTake(g_state_mutex, portMAX_DELAY) == pdTRUE) {
-                
+
                 // Update the state with the first message
-                g_current_vehicle_state.speed_mph = incoming_speed; 
-                
+                g_current_vehicle_state.speed_mph = incoming_speed;
+
                 // DRAIN THE REST OF THE QUEUE INSTANTLY (0 ticks delay)
                 // This prevents RTOS context thrashing during a 500kbps CAN flood
                 while (xQueueReceive(twai_rx_queue, &incoming_speed, 0) == pdPASS) {
-                    g_current_vehicle_state.speed_mph = incoming_speed; 
+                    g_current_vehicle_state.speed_mph = incoming_speed;
                 }
-                
+
                 // Release the mutex ONCE
                 xSemaphoreGive(g_state_mutex);
             }
@@ -122,7 +122,7 @@ void telemetry_engine_task(void *pvParameters) {
 /* -------------------------------------------------------------------------- */
 void external_io_task(void *pvParameters) {
     ESP_LOGI(TAG, "External IO Interface Started");
-    
+
     GenericCommand_t incoming_cmd;
     VehicleState_t local_state_copy;
 
@@ -136,20 +136,20 @@ void external_io_task(void *pvParameters) {
 
         // 2. GENERIC COMMAND RECEPTION (Listen for external triggers)
         // Simulated: External device asks to change climate to 70
-        bool command_received_from_hardware = false; 
-        
+        bool command_received_from_hardware = false;
+
         if (command_received_from_hardware) {
             incoming_cmd.system = TARGET_CLIMATE;
             incoming_cmd.action_id = 0x01; // e.g., Set Temp
             incoming_cmd.payload = 70;
-            
+
             // Route it to the BLE engine// Don't freeze the UI if the Bluetooth stack stalls
             if (xQueueSend(command_queue, &incoming_cmd, pdMS_TO_TICKS(100)) != pdTRUE) {
                 ESP_LOGW(TAG, "Command Queue FULL! Dropping UI command to prevent deadlock.");
             }
         }
 
-        vTaskDelay(pdMS_TO_TICKS(20)); 
+        vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
 
@@ -163,12 +163,12 @@ void ble_router_task(void *pvParameters) {
     while (1) {
         // Wait for ANY generic command to arrive
         if (xQueueReceive(command_queue, &pending_cmd, portMAX_DELAY) == pdPASS) {
-            
-            ESP_LOGI(TAG, "Routing Command -> System: %d, Action: %lu, Val: %ld", 
-                     pending_cmd.system, pending_cmd.action_id, pending_cmd.payload);
+
+            ESP_LOGI(TAG, "Routing Command -> System: %d, Action: %lu, Val: %ld", pending_cmd.system,
+                     pending_cmd.action_id, pending_cmd.payload);
 
             // Generic Switch-Case Router
-            switch(pending_cmd.system) {
+            switch (pending_cmd.system) {
                 case TARGET_CLIMATE:
                     // TODO: Build Climate Protobuf using pending_cmd.payload
                     break;
@@ -178,7 +178,7 @@ void ble_router_task(void *pvParameters) {
                 default:
                     break;
             }
-            
+
             // TODO: Encrypt and transmit via BLE
         }
     }
@@ -192,8 +192,9 @@ void app_main(void) {
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         // Don't erase NVS automatically: the car key is stored there, so erasing would unpair the device.
-        ESP_LOGE(TAG, "NVS init failed (%s). Not erasing, as that would delete the car key. "
-                      "To reset, run 'idf.py -p PORT erase-flash flash', then pair with the car again. Halting.",
+        ESP_LOGE(TAG,
+                 "NVS init failed (%s). Not erasing, as that would delete the car key. "
+                 "To reset, run 'idf.py -p PORT erase-flash flash', then pair with the car again. Halting.",
                  esp_err_to_name(ret));
         return;
     }

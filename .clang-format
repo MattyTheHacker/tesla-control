@@ -1,0 +1,11 @@
+# C/C++ style for this repo's own code (the tesla_ble submodule has its own).
+# CI checks it with esp-clang's clang-format, the version ESP-IDF v6.1.1 installs.
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 120
+IndentCaseLabels: true
+PointerAlignment: Right
+DerivePointerAlignment: false
+AllowShortEnumsOnASingleLine: false
+# Some ESP-IDF headers must come first (freertos/FreeRTOS.h), so keep includes in the order written
+SortIncludes: Never
