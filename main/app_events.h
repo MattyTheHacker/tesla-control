@@ -24,8 +24,8 @@ typedef enum {
 // A generic command packet
 typedef struct {
     TargetSystem_e system;
-    uint32_t action_id;    // e.g., 0x01 for Temp, 0x02 for Seat Heater
-    int32_t payload;       // The value (e.g., 72 degrees, or 1 for 'On')
+    uint32_t action_id; // e.g., 0x01 for Temp, 0x02 for Seat Heater
+    int32_t payload;    // The value (e.g., 72 degrees, or 1 for 'On')
 } GenericCommand_t;
 
 /* -------------------------------------------------------------------------- */
@@ -36,15 +36,15 @@ typedef struct {
 typedef struct {
     // Drive Dynamics
     uint16_t speed_mph;
-    uint8_t  gear;
-    
+    uint8_t gear;
+
     // Battery & Power
-    int8_t   soc_percent;
-    int16_t  battery_temp_c;
+    int8_t soc_percent;
+    int16_t battery_temp_c;
 
     // Climate State
-    int8_t   driver_temp_setpoint;
-    bool     hvac_is_on;
+    int8_t driver_temp_setpoint;
+    bool hvac_is_on;
 } VehicleState_t;
 
 // Externally accessible thread-safe state

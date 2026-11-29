@@ -1,0 +1,116 @@
+name: Build
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Replace older runs on a PR, but let every push to main finish
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build (ESP-IDF v6.1.1)
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1.1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Trust the checkout
+        # The container runs as root but the workspace isn't owned by root, so git (used by the
+        # build for the app version) refuses to run without this
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Use the example car settings
+        # main/vehicle_config.h is git-ignored as it holds the VIN; the example is enough to build
+        run: if [ -f main/vehicle_config.example.h ]; then cp main/vehicle_config.example.h main/vehicle_config.h; fi
+
+      - name: Build
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          idf.py build
+
+      - name: Check sdkconfig and dependencies.lock are up to date
+        # The build rewrites or creates both if needed, so any change means they weren't committed
+        run: |
+          changes=$(git status --porcelain -- sdkconfig dependencies.lock)
+          if [ -n "$changes" ]; then
+            echo "$changes"
+            git diff -- sdkconfig dependencies.lock
+            echo "::error::The build changed sdkconfig or dependencies.lock. Build locally and commit them."
+            exit 1
+          fi
+
+      - name: Check firmware size
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          # Show the size table even when the limit check fails; the group's exit code fails the step
+          {
+            echo '### Firmware size'
+            echo '```'
+            rc=0
+            python .github/scripts/check_app_size.py --max-percent 90 || rc=$?
+            idf.py size
+            echo '```'
+            exit "$rc"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  lint:
+    name: Lint (clang-format, clang-tidy)
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1.1
+    env:
+      IDF_TOOLCHAIN: clang # idf.py clang-check needs the clang toolchain
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Install esp-clang
+        # pyclang, which provides idf.py clang-check, is already in ESP-IDF's Python environment
+        run: python "$IDF_PATH/tools/idf_tools.py" install esp-clang
+
+      - name: Check formatting
+        # Our own C/C++ only: git ls-files skips the tesla_ble submodule; tesla_proto is generated
+        # and tesla_crypto is being removed
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          clang-format --version
+          git ls-files -z -- 'main/*.c' 'main/*.h' 'main/*.cpp' 'components/*.c' 'components/*.h' 'components/*.cpp' \
+            ':!components/tesla_proto/**' ':!components/tesla_crypto/**' | xargs -0 -r clang-format --dry-run --Werror
+
+      - name: clang-tidy (report only)
+        # Findings go to the run summary and don't fail the job yet, nor does the tool itself
+        # (Espressif marks it as still in development). Checks are in .clang-tidy.
+        if: success() || failure()
+        continue-on-error: true
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          if [ -f main/vehicle_config.example.h ]; then cp main/vehicle_config.example.h main/vehicle_config.h; fi
+          idf.py clang-check --run-clang-tidy-py run-clang-tidy --run-clang-tidy-options "-quiet" \
+            --exclude-paths components/tesla_ble --exclude-paths components/tesla_proto \
+            --exclude-paths managed_components
+          # A warning in a shared header is reported once per file that includes it
+          findings=$(grep -E ': (warning|error):' warnings.txt | sort -u || true)
+          {
+            echo '### clang-tidy findings'
+            echo '```'
+            echo "${findings:-None}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
