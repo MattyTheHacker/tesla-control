@@ -5,4 +5,8 @@
 
 #define TESLA_VIN "PUT_YOUR_17_CHARACTER_VIN_HERE" // the startup check rejects this until it is replaced
 
+// 1 if the steering wheel is on the right (UK, Ireland, Australia, Japan), 0 if it is on the left.
+// Picks which front seat the driver's seat heater command heats.
+#define TESLA_RIGHT_HAND_DRIVE 0
+
 #endif // VEHICLE_CONFIG_H

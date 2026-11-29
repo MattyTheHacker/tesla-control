@@ -52,22 +52,87 @@ constexpr int MAX_PAIRING_ATTEMPTS = 3; // per boot, so an unattended car isn't 
 constexpr int CONNECT_TIMEOUT_MS = 30000;
 constexpr uint32_t SCAN_RETRY_MS = 1000;
 constexpr UBaseType_t EVENT_QUEUE_LENGTH = 64;
+constexpr int32_t MIN_TEMP_TENTHS = 150; // the car's cabin temperature range, 15.0 to 28.0 C
+constexpr int32_t MAX_TEMP_TENTHS = 280;
+constexpr int32_t MAX_SEAT_HEAT_LEVEL = 3;
 
 enum class EventType : uint8_t {
     CONNECTED,
     DISCONNECTED,
     RX,
     TX_DONE,
-    LOCK,
-    UNLOCK
+    COMMAND
 };
 
 struct Event {
     EventType type;
-    int status;                 // TX_DONE: NimBLE status, 0 = OK
-    uint32_t link_id;           // CONNECTED, TX_DONE: the link the event belongs to
-    std::vector<uint8_t> *data; // RX: owned by whoever takes the event off the queue
+    int status;                                   // TX_DONE: NimBLE status, 0 = OK
+    uint32_t link_id;                             // CONNECTED, TX_DONE: the link the event belongs to
+    std::vector<uint8_t> *data;                   // RX: owned by whoever takes the event off the queue
+    vehicle_ble_cmd_t cmd = VEHICLE_BLE_CMD_LOCK; // COMMAND: what to send
+    int32_t value = 0;                            // COMMAND: the command's value, already checked
 };
+
+// Log name for a command, or nullptr if the command is unknown
+const char *command_name(vehicle_ble_cmd_t cmd) {
+    switch (cmd) {
+        case VEHICLE_BLE_CMD_LOCK:
+            return "Lock";
+        case VEHICLE_BLE_CMD_UNLOCK:
+            return "Unlock";
+        case VEHICLE_BLE_CMD_OPEN_TRUNK:
+            return "Open boot";
+        case VEHICLE_BLE_CMD_OPEN_FRUNK:
+            return "Open frunk";
+        case VEHICLE_BLE_CMD_OPEN_CHARGE_PORT:
+            return "Open charge port";
+        case VEHICLE_BLE_CMD_CLOSE_CHARGE_PORT:
+            return "Close charge port";
+        case VEHICLE_BLE_CMD_VENT_WINDOWS:
+            return "Vent windows";
+        case VEHICLE_BLE_CMD_CLOSE_WINDOWS:
+            return "Close windows";
+        case VEHICLE_BLE_CMD_CLIMATE:
+            return "Climate";
+        case VEHICLE_BLE_CMD_CLIMATE_TEMP:
+            return "Set temperature";
+        case VEHICLE_BLE_CMD_DEFROST:
+            return "Defrost";
+        case VEHICLE_BLE_CMD_STEERING_WHEEL_HEAT:
+            return "Steering wheel heater";
+        case VEHICLE_BLE_CMD_SEAT_HEAT_FRONT_LEFT:
+            return "Front left seat heater";
+        case VEHICLE_BLE_CMD_SEAT_HEAT_FRONT_RIGHT:
+            return "Front right seat heater";
+        case VEHICLE_BLE_CMD_MEDIA_PLAY_PAUSE:
+            return "Play/pause";
+        case VEHICLE_BLE_CMD_MEDIA_NEXT:
+            return "Next track";
+        case VEHICLE_BLE_CMD_MEDIA_PREVIOUS:
+            return "Previous track";
+        case VEHICLE_BLE_CMD_VOLUME_UP:
+            return "Volume up";
+        case VEHICLE_BLE_CMD_VOLUME_DOWN:
+            return "Volume down";
+    }
+    return nullptr;
+}
+
+bool command_value_ok(vehicle_ble_cmd_t cmd, int32_t value) {
+    switch (cmd) {
+        case VEHICLE_BLE_CMD_CLIMATE:
+        case VEHICLE_BLE_CMD_DEFROST:
+        case VEHICLE_BLE_CMD_STEERING_WHEEL_HEAT:
+            return value == 0 || value == 1;
+        case VEHICLE_BLE_CMD_CLIMATE_TEMP:
+            return value >= MIN_TEMP_TENTHS && value <= MAX_TEMP_TENTHS;
+        case VEHICLE_BLE_CMD_SEAT_HEAT_FRONT_LEFT:
+        case VEHICLE_BLE_CMD_SEAT_HEAT_FRONT_RIGHT:
+            return value >= 0 && value <= MAX_SEAT_HEAT_LEVEL;
+        default:
+            return true;
+    }
+}
 
 QueueHandle_t g_events = nullptr;
 std::string g_vin;
@@ -627,16 +692,78 @@ class VehicleRunner {
                 link_->on_write_done(event.status, event.link_id);
                 break;
 
-            case EventType::LOCK:
-            case EventType::UNLOCK:
-                if (!g_connected) {
-                    ESP_LOGW(TAG, "Not connected to the car, ignoring %s",
-                             event.type == EventType::LOCK ? "lock" : "unlock");
-                } else if (event.type == EventType::LOCK) {
-                    vehicle_->lock(log_result("Lock"));
-                } else {
-                    vehicle_->unlock(log_result("Unlock"));
-                }
+            case EventType::COMMAND:
+                send_command_(event.cmd, event.value);
+                break;
+        }
+    }
+
+    // cmd and value were checked when the command was queued
+    void send_command_(vehicle_ble_cmd_t cmd, int32_t value) {
+        const char *name = command_name(cmd);
+        if (!g_connected) {
+            ESP_LOGW(TAG, "Not connected to the car, ignoring %s", name);
+            return;
+        }
+        const bool on = value != 0;
+        auto done = log_result(name);
+        switch (cmd) {
+            case VEHICLE_BLE_CMD_LOCK:
+                vehicle_->lock(done);
+                break;
+            case VEHICLE_BLE_CMD_UNLOCK:
+                vehicle_->unlock(done);
+                break;
+            case VEHICLE_BLE_CMD_OPEN_TRUNK:
+                vehicle_->open_trunk(done);
+                break;
+            case VEHICLE_BLE_CMD_OPEN_FRUNK:
+                vehicle_->open_frunk(done);
+                break;
+            case VEHICLE_BLE_CMD_OPEN_CHARGE_PORT:
+                vehicle_->open_charge_port(done);
+                break;
+            case VEHICLE_BLE_CMD_CLOSE_CHARGE_PORT:
+                vehicle_->close_charge_port(done);
+                break;
+            case VEHICLE_BLE_CMD_VENT_WINDOWS:
+                vehicle_->vent_windows(done);
+                break;
+            case VEHICLE_BLE_CMD_CLOSE_WINDOWS:
+                vehicle_->close_windows(done);
+                break;
+            case VEHICLE_BLE_CMD_CLIMATE:
+                vehicle_->set_climate(on, done);
+                break;
+            case VEHICLE_BLE_CMD_CLIMATE_TEMP:
+                vehicle_->set_climate_temp(static_cast<float>(value) / 10.0f, done);
+                break;
+            case VEHICLE_BLE_CMD_DEFROST:
+                vehicle_->set_preconditioning_max(on, done);
+                break;
+            case VEHICLE_BLE_CMD_STEERING_WHEEL_HEAT:
+                vehicle_->set_steering_wheel_heat(on, done);
+                break;
+            case VEHICLE_BLE_CMD_SEAT_HEAT_FRONT_LEFT:
+                vehicle_->set_seat_heater(TeslaBLE::SeatPosition::FRONT_LEFT, value, done);
+                break;
+            case VEHICLE_BLE_CMD_SEAT_HEAT_FRONT_RIGHT:
+                vehicle_->set_seat_heater(TeslaBLE::SeatPosition::FRONT_RIGHT, value, done);
+                break;
+            case VEHICLE_BLE_CMD_MEDIA_PLAY_PAUSE:
+                vehicle_->media_toggle_playback(done);
+                break;
+            case VEHICLE_BLE_CMD_MEDIA_NEXT:
+                vehicle_->media_next_track(done);
+                break;
+            case VEHICLE_BLE_CMD_MEDIA_PREVIOUS:
+                vehicle_->media_previous_track(done);
+                break;
+            case VEHICLE_BLE_CMD_VOLUME_UP:
+                vehicle_->media_volume_up(done);
+                break;
+            case VEHICLE_BLE_CMD_VOLUME_DOWN:
+                vehicle_->media_volume_down(done);
                 break;
         }
     }
@@ -699,13 +826,6 @@ void vehicle_task(void *param) {
     runner.run();
 }
 
-esp_err_t post_command(EventType type) {
-    if (g_events == nullptr) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    return post_event({type, 0, 0, nullptr}, COMMAND_POST_TIMEOUT) ? ESP_OK : ESP_ERR_TIMEOUT;
-}
-
 } // namespace
 
 extern "C" esp_err_t vehicle_ble_start(const char *vin) {
@@ -757,6 +877,20 @@ extern "C" esp_err_t vehicle_ble_start(const char *vin) {
 
 extern "C" bool vehicle_ble_is_connected(void) { return g_connected; }
 
-extern "C" esp_err_t vehicle_ble_lock(void) { return post_command(EventType::LOCK); }
-
-extern "C" esp_err_t vehicle_ble_unlock(void) { return post_command(EventType::UNLOCK); }
+extern "C" esp_err_t vehicle_ble_command(vehicle_ble_cmd_t cmd, int32_t value) {
+    if (command_name(cmd) == nullptr) {
+        ESP_LOGE(TAG, "Unknown command %d", static_cast<int>(cmd));
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!command_value_ok(cmd, value)) {
+        ESP_LOGE(TAG, "%s: value %ld is out of range", command_name(cmd), static_cast<long>(value));
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (g_events == nullptr || !g_connected) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    Event event{EventType::COMMAND, 0, 0, nullptr};
+    event.cmd = cmd;
+    event.value = value;
+    return post_event(event, COMMAND_POST_TIMEOUT) ? ESP_OK : ESP_ERR_TIMEOUT;
+}

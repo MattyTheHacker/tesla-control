@@ -21,11 +21,36 @@ typedef enum {
     TARGET_DRIVE
 } TargetSystem_e;
 
+// action_id values for each system, with the payload each one takes
+typedef enum {
+    CLIMATE_ACTION_POWER,               // payload: 1 = on, 0 = off
+    CLIMATE_ACTION_SET_TEMP,            // payload: tenths of a degree C, 150 to 280 (215 = 21.5 C)
+    CLIMATE_ACTION_DEFROST,             // payload: 1 = on, 0 = off
+    CLIMATE_ACTION_STEERING_WHEEL_HEAT, // payload: 1 = on, 0 = off
+    CLIMATE_ACTION_DRIVER_SEAT_HEAT     // payload: level 0 (off) to 3
+} ClimateAction_e;
+
+typedef enum {
+    CLOSURE_ACTION_LOCK,        // no payload
+    CLOSURE_ACTION_UNLOCK,      // no payload; a separate action so an unset payload can't unlock
+    CLOSURE_ACTION_OPEN_TRUNK,  // the rear boot; no payload
+    CLOSURE_ACTION_OPEN_FRUNK,  // no payload
+    CLOSURE_ACTION_CHARGE_PORT, // payload: 1 = open, 0 = close
+    CLOSURE_ACTION_WINDOWS      // payload: 1 = vent, 0 = close
+} ClosureAction_e;
+
+typedef enum {
+    MEDIA_ACTION_PLAY_PAUSE, // no payload
+    MEDIA_ACTION_NEXT,       // no payload
+    MEDIA_ACTION_PREVIOUS,   // no payload
+    MEDIA_ACTION_VOLUME      // payload: above 0 = one step up, below 0 = one step down
+} MediaAction_e;
+
 // A generic command packet
 typedef struct {
     TargetSystem_e system;
-    uint32_t action_id; // e.g., 0x01 for Temp, 0x02 for Seat Heater
-    int32_t payload;    // The value (e.g., 72 degrees, or 1 for 'On')
+    uint32_t action_id; // one of the *Action_e values for the system
+    int32_t payload;    // see the action's comment
 } GenericCommand_t;
 
 /* -------------------------------------------------------------------------- */
