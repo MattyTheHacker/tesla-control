@@ -1,0 +1,10 @@
+# clang-tidy settings for this repo's own code. CI runs them through `idf.py clang-check`.
+Checks: >-
+  -*,
+  clang-analyzer-*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters
+# Report on our headers only: skip ESP-IDF, the toolchains, build output, downloaded
+# components, the tesla_ble submodule and the generated tesla_proto code
+HeaderFilterRegex: '.*[/\\](main|components)[/\\].*'
+ExcludeHeaderFilterRegex: '.*[/\\](esp-idf|idf|esp-clang|xtensa-esp-elf|riscv32-esp-elf|build|managed_components|tesla_ble|tesla_proto)[/\\].*'
