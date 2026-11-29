@@ -4,8 +4,14 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "esp_log.h"
-#include "crypto_manager.h"
 #include "nvs_flash.h"
+#include "vehicle_ble.h"
+
+#if __has_include("vehicle_config.h")
+#include "vehicle_config.h"
+#else
+#error "Copy main/vehicle_config.example.h to main/vehicle_config.h and set your car's VIN"
+#endif
 
 #include "app_events.h"
 
@@ -200,10 +206,10 @@ void app_main(void) {
     }
     ESP_ERROR_CHECK(ret);
 
-    // 2. Initialize the Tesla Cryptography Engine
-    if (crypto_init() != ESP_OK) {
-        ESP_LOGE(TAG, "Fatal Error: Crypto Engine failed to initialize. Halting.");
-        return; // Halt boot if crypto fails
+    // 2. Start the BLE link to the car (loads the car key, or pairs if there isn't one)
+    if (vehicle_ble_start(TESLA_VIN) != ESP_OK) {
+        ESP_LOGE(TAG, "Fatal Error: BLE link to the car failed to start. Halting.");
+        return; // Halt boot if BLE fails
     }
 
     // Initialize the thread-safe mutex
