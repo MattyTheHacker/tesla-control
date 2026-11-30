@@ -135,7 +135,7 @@ static void on_ble_state(const vehicle_ble_state_t *s) {
 
 /* -------------------------------------------------------------------------- */
 void app_main(void) {
-    ESP_LOGI(TAG, "Booting S3XY Knob Clone...");
+    ESP_LOGI(TAG, "Booting tesla-control...");
 
     // 1. Initialize NVS (Required for Wi-Fi, BLE, and saving ECC keys)
     esp_err_t ret = nvs_flash_init();
