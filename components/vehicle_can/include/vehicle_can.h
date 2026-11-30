@@ -29,6 +29,21 @@ void vehicle_can_set_state_callback(vehicle_can_state_cb_t cb);
 // ESP_ERR_NO_MEM. A CAN driver error is logged by the task, which then stops.
 esp_err_t vehicle_can_start(const vehicle_can_config_t *config);
 
+// Raw frame capture, for finding and checking signals (the serial console's can-ids and
+// can-watch). While a capture is on, every standard-ID data frame on the bus is also copied to
+// a capture queue of 128 frames. Frames that don't fit are dropped and counted. Decoding
+// carries on as normal. Use these from one task only.
+
+// Returns ESP_ERR_INVALID_STATE if CAN reading isn't running or a capture is already on, or
+// ESP_ERR_NO_MEM.
+esp_err_t vehicle_can_capture_start(void);
+
+// Waits up to timeout_ms for the next captured frame. Returns false if none arrived.
+bool vehicle_can_capture_read(vehicle_can_frame_t *frame, uint32_t timeout_ms);
+
+// Stops the capture. Returns how many frames were dropped because the queue was full.
+uint32_t vehicle_can_capture_stop(void);
+
 #ifdef __cplusplus
 }
 #endif

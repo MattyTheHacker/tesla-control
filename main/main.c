@@ -151,7 +151,7 @@ void app_main(void) {
     }
     ESP_ERROR_CHECK(ret);
 
-    // Initialize the thread-safe mutex (before BLE and CAN start, as their state callbacks use it)
+    // Initialize the thread-safe mutex (before CAN and BLE start, as their state callbacks use it)
     g_state_mutex = xSemaphoreCreateMutex();
     command_queue = xQueueCreate(20, sizeof(GenericCommand_t));
     if (g_state_mutex == NULL || command_queue == NULL) {
@@ -168,15 +168,8 @@ void app_main(void) {
     }
 #endif
 
-    // 2. Start the BLE link to the car (loads the car key, or pairs if there isn't one)
-    vehicle_ble_set_state_callback(on_ble_state);
-    if (vehicle_ble_start(TESLA_VIN) != ESP_OK) {
-        ESP_LOGE(TAG, "Fatal Error: BLE link to the car failed to start. Halting.");
-        return; // Halt boot if BLE fails
-    }
-
-    // 3. Start reading the car's CAN bus. Without it the car state lacks the CAN values,
-    // but commands still work, so carry on.
+    // 2. Start reading the car's CAN bus. Started before BLE, so the CAN values still arrive if
+    // BLE fails. Without CAN the car state lacks those values, but commands still work, so carry on.
     const vehicle_can_config_t can_config = {
         .tx_pin = CAN_TX_PIN,
         .rx_pin = CAN_RX_PIN,
@@ -186,6 +179,14 @@ void app_main(void) {
     esp_err_t can_err = vehicle_can_start(&can_config);
     if (can_err != ESP_OK) {
         ESP_LOGE(TAG, "CAN reading failed to start (%s). Carrying on without it.", esp_err_to_name(can_err));
+    }
+
+    // 3. Start the BLE link to the car (loads the car key, or pairs if there isn't one)
+    vehicle_ble_set_state_callback(on_ble_state);
+    if (vehicle_ble_start(TESLA_VIN) != ESP_OK) {
+        // CAN reading (and the serial console, if on) keep running, but car commands can't be sent
+        ESP_LOGE(TAG, "BLE link to the car failed to start, so car commands won't work. Stopping start-up here.");
+        return;
     }
 
     // Spin up the engine
