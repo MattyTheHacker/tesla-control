@@ -12,10 +12,12 @@
 #include <cstring>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -25,6 +27,7 @@
 #include "nimble/nimble_port_freertos.h"
 #include "nvs.h"
 
+#include "state_text.h"
 #include "vehicle.h"
 #include "vin_utils.h"
 
@@ -55,6 +58,12 @@ constexpr UBaseType_t EVENT_QUEUE_LENGTH = 64;
 constexpr int32_t MIN_TEMP_TENTHS = 150; // the car's cabin temperature range, 15.0 to 28.0 C
 constexpr int32_t MAX_TEMP_TENTHS = 280;
 constexpr int32_t MAX_SEAT_HEAT_LEVEL = 3;
+
+// Lock and sleep state come from a security (VCSEC) poll, as in ESPHome's tesla-ble. The
+// security controller answers over BLE while the rest of the car sleeps, so this never
+// wakes it. Nothing else is read over BLE on a timer: charge and climate data come from
+// CAN, which is passive, so this device can't keep the car awake by asking for data.
+constexpr uint32_t VCSEC_POLL_MS = 10000;
 
 enum class EventType : uint8_t {
     CONNECTED,
@@ -144,6 +153,10 @@ std::atomic<uint16_t> g_conn_handle{BLE_HS_CONN_HANDLE_NONE};
 std::atomic<uint16_t> g_write_handle{0};
 ble_npl_callout g_scan_retry;
 bool g_scan_retry_ready = false;
+std::atomic<vehicle_ble_state_cb_t> g_state_cb{nullptr};
+
+// Milliseconds since boot. Wraps after about 49 days; the unsigned differences used with it stay correct.
+uint32_t now_ms() { return static_cast<uint32_t>(esp_timer_get_time() / 1000); }
 
 // Discovery state, only used in the NimBLE host task
 bool g_addr_ready = false;
@@ -622,7 +635,11 @@ class VehicleRunner {
         }
         vehicle_ = std::make_unique<TeslaBLE::Vehicle>(link_, storage_);
         vehicle_->set_vin(g_vin);
-        vehicle_->set_key_not_paired_callback([this]() { key_not_paired_ = true; });
+        vehicle_->set_key_not_paired_callback([this]() {
+            key_not_paired_ = true;
+            key_rejected_ = true;
+        });
+        vehicle_->set_vehicle_status_callback([this](const VCSEC_VehicleStatus &s) { on_vehicle_status_(s); });
 
         while (true) {
             Event event;
@@ -648,15 +665,57 @@ class VehicleRunner {
             }
             if (check_key_) {
                 check_key_ = false;
-                vehicle_->vcsec_poll(TeslaBLE::WakePolicy::NO_WAKE_SKIP, log_result("Key check"));
+                last_vcsec_poll_ms_ = now_ms(); // the key check is a security poll too
+                vehicle_->vcsec_poll(TeslaBLE::WakePolicy::NO_WAKE_SKIP, [this](TeslaBLE::OperationResult result) {
+                    if (result.is_success()) {
+                        ESP_LOGI(TAG, "Key check done");
+                        key_rejected_ = false; // the car knows our key again, so state polls can resume
+                    } else if (result.is_failure()) {
+                        ESP_LOGE(TAG, "Key check failed: %s",
+                                 result.error() ? result.error()->message().c_str() : "unknown error");
+                    }
+                });
             }
             if (pairing_retry_pending_ && g_connected && retry_due_()) {
                 start_pairing_();
             }
+            poll_state_();
         }
     }
 
   private:
+    // Asks the security controller for lock and sleep state when due. Never wakes the car.
+    void poll_state_() {
+        if (!g_connected || !vehicle_->is_connected() || !vehicle_->has_private_key() || key_rejected_ ||
+            pairing_started_ || vehicle_->pending_command_count() > 0) {
+            return;
+        }
+        const uint32_t now = now_ms();
+        if (now - last_vcsec_poll_ms_ >= VCSEC_POLL_MS) {
+            last_vcsec_poll_ms_ = now;
+            vehicle_->vcsec_poll(TeslaBLE::WakePolicy::NO_WAKE_SKIP);
+        }
+    }
+
+    void on_vehicle_status_(const VCSEC_VehicleStatus &s) {
+        const std::optional<bool> asleep = TeslaBLE::state_text::sleep_status(static_cast<int>(s.vehicleSleepStatus));
+        state_.sleep_known = asleep.has_value();
+        state_.asleep = asleep.value_or(false);
+
+        // lock_status() is true when the car is unlocked
+        const std::optional<bool> unlocked = TeslaBLE::state_text::lock_status(static_cast<int>(s.vehicleLockState));
+        state_.lock_known = unlocked.has_value();
+        state_.locked = unlocked.has_value() && !*unlocked;
+        publish_state_();
+    }
+
+    void publish_state_() const {
+        const vehicle_ble_state_cb_t cb = g_state_cb.load();
+        if (cb != nullptr) {
+            cb(&state_);
+        }
+    }
+
     void handle_(const Event &event) {
         switch (event.type) {
             case EventType::CONNECTED:
@@ -679,6 +738,10 @@ class VehicleRunner {
                 link_->on_disconnected();
                 vehicle_->set_connected(false);
                 reconnecting_ = false;
+                state_.sleep_known = false; // unknown until the first status after reconnecting
+                state_.lock_known = false;
+                last_vcsec_poll_ms_ = 0;
+                publish_state_();
                 break;
 
             case EventType::RX:
@@ -793,6 +856,7 @@ class VehicleRunner {
             if (!result.is_failure()) {
                 ESP_LOGI(TAG, "Paired with the car");
                 pairing_attempts_ = 0;
+                key_rejected_ = false;
                 check_key_ = true;
                 return;
             }
@@ -818,6 +882,11 @@ class VehicleRunner {
     bool pairing_retry_pending_ = false;
     int pairing_attempts_ = 0; // since boot or the last successful pairing
     TickType_t pairing_retry_at_ = 0;
+    bool key_rejected_ = false; // the car doesn't know our key; no state polls until paired
+
+    // Lock and sleep state, and when it was last asked for
+    vehicle_ble_state_t state_ = {};
+    uint32_t last_vcsec_poll_ms_ = 0;
 };
 
 void vehicle_task(void *param) {
@@ -894,3 +963,5 @@ extern "C" esp_err_t vehicle_ble_command(vehicle_ble_cmd_t cmd, int32_t value) {
     event.value = value;
     return post_event(event, COMMAND_POST_TIMEOUT) ? ESP_OK : ESP_ERR_TIMEOUT;
 }
+
+extern "C" void vehicle_ble_set_state_callback(vehicle_ble_state_cb_t cb) { g_state_cb = cb; }
