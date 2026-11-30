@@ -68,6 +68,29 @@ jobs:
             exit "$rc"
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
+  host-tests:
+    name: Host tests
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1.1
+    timeout-minutes: 15
+    steps:
+      # The tests don't use the tesla_ble submodule, so it isn't fetched
+      - uses: actions/checkout@v7
+
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Build
+        # ESP-IDF's linux target builds a program that runs on this machine instead of the chip
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          idf.py -C test/host --preview set-target linux
+          idf.py -C test/host build
+
+      - name: Run
+        # Exits non-zero if any test fails. The time limit catches a hang.
+        run: timeout 120 test/host/build/tesla_control_host_test.elf
+
   lint:
     name: Lint (clang-format, clang-tidy)
     runs-on: ubuntu-latest
@@ -93,7 +116,8 @@ jobs:
           . "$IDF_PATH/export.sh" > /dev/null
           clang-format --version
           git ls-files -z -- 'main/*.c' 'main/*.h' 'main/*.cpp' 'components/*.c' 'components/*.h' 'components/*.cpp' \
-            ':!components/tesla_proto/**' ':!components/tesla_crypto/**' | xargs -0 -r clang-format --dry-run --Werror
+            'test/*.c' 'test/*.h' ':!components/tesla_proto/**' ':!components/tesla_crypto/**' |
+            xargs -0 -r clang-format --dry-run --Werror
 
       - name: clang-tidy (report only)
         # Findings go to the run summary and don't fail the job yet, nor does the tool itself
