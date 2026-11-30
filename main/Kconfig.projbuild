@@ -1,0 +1,12 @@
+menu "tesla-control"
+
+    config TESLA_CONTROL_SERIAL_CONSOLE
+        bool "Serial console for bench testing"
+        default n
+        help
+            Adds a command line on the ESP-IDF console port (the board's UART USB port) that
+            shows the car state and sends any car command, including unlock. Anyone who can
+            plug a cable into that port can use it, so leave it off in a finished device.
+            Type "help" at the prompt for the list of commands.
+
+endmenu
