@@ -985,6 +985,13 @@ CONFIG_PARTITION_TABLE_MD5=y
 # end of Partition Table
 
 #
+# tesla-control
+#
+# default:
+# CONFIG_TESLA_CONTROL_SERIAL_CONSOLE is not set
+# end of tesla-control
+
+#
 # Compiler options
 #
 # default:

@@ -19,6 +19,8 @@
 
 #include "app_events.h"
 #include "command_map.h"
+#include "sdkconfig.h"
+#include "serial_console.h"
 
 static const char *TAG = "GENERIC_CORE";
 
@@ -156,6 +158,15 @@ void app_main(void) {
         ESP_LOGE(TAG, "Out of memory creating the state mutex or command queue. Halting.");
         return;
     }
+
+#if CONFIG_TESLA_CONTROL_SERIAL_CONSOLE
+    // Serial console for bench testing. Off by default: it can unlock the car (see menuconfig).
+    // Started before the car links, so it is still there to check the state if they fail.
+    esp_err_t console_err = serial_console_start(command_queue);
+    if (console_err != ESP_OK) {
+        ESP_LOGE(TAG, "Serial console failed to start (%s)", esp_err_to_name(console_err));
+    }
+#endif
 
     // 2. Start the BLE link to the car (loads the car key, or pairs if there isn't one)
     vehicle_ble_set_state_callback(on_ble_state);
