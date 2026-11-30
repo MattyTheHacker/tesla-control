@@ -60,3 +60,7 @@ build
 eim_config.toml
 managed_components/
 main/vehicle_config.h
+# Host test app files that the build generates
+test/host/sdkconfig
+test/host/sdkconfig.old
+test/host/dependencies.lock
