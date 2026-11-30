@@ -12,6 +12,9 @@
 #else
 #error "Copy main/vehicle_config.example.h to main/vehicle_config.h and set your car's VIN"
 #endif
+#ifndef TESLA_RIGHT_HAND_DRIVE
+#error "Add TESLA_RIGHT_HAND_DRIVE to main/vehicle_config.h, as in main/vehicle_config.example.h"
+#endif
 
 #include "app_events.h"
 
@@ -141,13 +144,13 @@ void external_io_task(void *pvParameters) {
         }
 
         // 2. GENERIC COMMAND RECEPTION (Listen for external triggers)
-        // Simulated: External device asks to change climate to 70
+        // Simulated: External device asks to set the cabin to 21.5 C
         bool command_received_from_hardware = false;
 
         if (command_received_from_hardware) {
             incoming_cmd.system = TARGET_CLIMATE;
-            incoming_cmd.action_id = 0x01; // e.g., Set Temp
-            incoming_cmd.payload = 70;
+            incoming_cmd.action_id = CLIMATE_ACTION_SET_TEMP;
+            incoming_cmd.payload = 215;
 
             // Route it to the BLE engine// Don't freeze the UI if the Bluetooth stack stalls
             if (xQueueSend(command_queue, &incoming_cmd, pdMS_TO_TICKS(100)) != pdTRUE) {
@@ -160,8 +163,97 @@ void external_io_task(void *pvParameters) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* COMMAND ROUTER (Translates Generic commands to Tesla Protobufs)            */
+/* COMMAND ROUTER (Translates Generic commands to car commands)               */
 /* -------------------------------------------------------------------------- */
+// For on/off style payloads: 1 picks if_one, 0 picks if_zero, anything else is rejected
+static bool pick_by_payload(int32_t payload, vehicle_ble_cmd_t if_one, vehicle_ble_cmd_t if_zero,
+                            vehicle_ble_cmd_t *cmd) {
+    if (payload != 0 && payload != 1) {
+        return false;
+    }
+    *cmd = payload ? if_one : if_zero;
+    return true;
+}
+
+// Returns false if the command or its payload isn't supported. vehicle_ble_command()
+// checks the ranges of the values it is passed.
+static bool to_vehicle_command(const GenericCommand_t *in, vehicle_ble_cmd_t *cmd, int32_t *value) {
+    *value = in->payload;
+    switch (in->system) {
+        case TARGET_CLIMATE:
+            switch (in->action_id) {
+                case CLIMATE_ACTION_POWER:
+                    *cmd = VEHICLE_BLE_CMD_CLIMATE;
+                    return true;
+                case CLIMATE_ACTION_SET_TEMP:
+                    *cmd = VEHICLE_BLE_CMD_CLIMATE_TEMP;
+                    return true;
+                case CLIMATE_ACTION_DEFROST:
+                    *cmd = VEHICLE_BLE_CMD_DEFROST;
+                    return true;
+                case CLIMATE_ACTION_STEERING_WHEEL_HEAT:
+                    *cmd = VEHICLE_BLE_CMD_STEERING_WHEEL_HEAT;
+                    return true;
+                case CLIMATE_ACTION_DRIVER_SEAT_HEAT:
+                    *cmd = TESLA_RIGHT_HAND_DRIVE ? VEHICLE_BLE_CMD_SEAT_HEAT_FRONT_RIGHT
+                                                  : VEHICLE_BLE_CMD_SEAT_HEAT_FRONT_LEFT;
+                    return true;
+                default:
+                    return false;
+            }
+
+        case TARGET_CLOSURE:
+            *value = 0; // these car commands take no value
+            switch (in->action_id) {
+                case CLOSURE_ACTION_LOCK:
+                    *cmd = VEHICLE_BLE_CMD_LOCK;
+                    return true;
+                case CLOSURE_ACTION_UNLOCK:
+                    *cmd = VEHICLE_BLE_CMD_UNLOCK;
+                    return true;
+                case CLOSURE_ACTION_OPEN_TRUNK:
+                    *cmd = VEHICLE_BLE_CMD_OPEN_TRUNK;
+                    return true;
+                case CLOSURE_ACTION_OPEN_FRUNK:
+                    *cmd = VEHICLE_BLE_CMD_OPEN_FRUNK;
+                    return true;
+                case CLOSURE_ACTION_CHARGE_PORT:
+                    return pick_by_payload(in->payload, VEHICLE_BLE_CMD_OPEN_CHARGE_PORT,
+                                           VEHICLE_BLE_CMD_CLOSE_CHARGE_PORT, cmd);
+                case CLOSURE_ACTION_WINDOWS:
+                    return pick_by_payload(in->payload, VEHICLE_BLE_CMD_VENT_WINDOWS, VEHICLE_BLE_CMD_CLOSE_WINDOWS,
+                                           cmd);
+                default:
+                    return false;
+            }
+
+        case TARGET_MEDIA:
+            *value = 0; // these car commands take no value
+            switch (in->action_id) {
+                case MEDIA_ACTION_PLAY_PAUSE:
+                    *cmd = VEHICLE_BLE_CMD_MEDIA_PLAY_PAUSE;
+                    return true;
+                case MEDIA_ACTION_NEXT:
+                    *cmd = VEHICLE_BLE_CMD_MEDIA_NEXT;
+                    return true;
+                case MEDIA_ACTION_PREVIOUS:
+                    *cmd = VEHICLE_BLE_CMD_MEDIA_PREVIOUS;
+                    return true;
+                case MEDIA_ACTION_VOLUME:
+                    if (in->payload == 0) {
+                        return false;
+                    }
+                    *cmd = in->payload > 0 ? VEHICLE_BLE_CMD_VOLUME_UP : VEHICLE_BLE_CMD_VOLUME_DOWN;
+                    return true;
+                default:
+                    return false;
+            }
+
+        default: // TARGET_DRIVE has no commands yet
+            return false;
+    }
+}
+
 void ble_router_task(void *pvParameters) {
     ESP_LOGI(TAG, "BLE Router Task Started");
     GenericCommand_t pending_cmd;
@@ -173,19 +265,18 @@ void ble_router_task(void *pvParameters) {
             ESP_LOGI(TAG, "Routing Command -> System: %d, Action: %lu, Val: %ld", pending_cmd.system,
                      pending_cmd.action_id, pending_cmd.payload);
 
-            // Generic Switch-Case Router
-            switch (pending_cmd.system) {
-                case TARGET_CLIMATE:
-                    // TODO: Build Climate Protobuf using pending_cmd.payload
-                    break;
-                case TARGET_CLOSURE:
-                    // TODO: Build Closure Protobuf
-                    break;
-                default:
-                    break;
+            vehicle_ble_cmd_t cmd;
+            int32_t value;
+            if (!to_vehicle_command(&pending_cmd, &cmd, &value)) {
+                ESP_LOGW(TAG, "Unsupported command or payload, ignoring it");
+                continue;
             }
 
-            // TODO: Encrypt and transmit via BLE
+            // The BLE task sends it and logs the result
+            esp_err_t err = vehicle_ble_command(cmd, value);
+            if (err != ESP_OK) {
+                ESP_LOGW(TAG, "Couldn't queue the command for the car: %s", esp_err_to_name(err));
+            }
         }
     }
 }
