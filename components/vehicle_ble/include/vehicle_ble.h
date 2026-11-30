@@ -46,6 +46,23 @@ typedef enum {
 // full. A command queued just before the link drops is dropped with a warning.
 esp_err_t vehicle_ble_command(vehicle_ble_cmd_t cmd, int32_t value);
 
+// Car state read over BLE, from a security poll every 10 seconds that never wakes the
+// car. Nothing else is read over BLE on a timer. A value is only valid while its
+// *_known flag is set; both flags are cleared when the link drops.
+typedef struct {
+    bool sleep_known;
+    bool asleep;
+    bool lock_known;
+    bool locked;
+} vehicle_ble_state_t;
+
+// Called on the BLE task each time new car data arrives, with all of the current
+// data. Keep it short, and don't call vehicle_ble functions from it.
+typedef void (*vehicle_ble_state_cb_t)(const vehicle_ble_state_t *state);
+
+// Set this before vehicle_ble_start(). NULL stops the calls.
+void vehicle_ble_set_state_callback(vehicle_ble_state_cb_t cb);
+
 #ifdef __cplusplus
 }
 #endif

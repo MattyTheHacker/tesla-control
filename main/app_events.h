@@ -54,22 +54,39 @@ typedef struct {
 } GenericCommand_t;
 
 /* -------------------------------------------------------------------------- */
-/* DATA RETRIEVAL (Tesla CAN -> Hardware)                                     */
+/* DATA RETRIEVAL (Tesla CAN and BLE -> Hardware)                             */
 /* -------------------------------------------------------------------------- */
 
-// A comprehensive state dictionary
+// A comprehensive state dictionary. Most values come from CAN, which only carries data
+// while the car is awake, so they hold the last reading while it sleeps. Lock and sleep
+// come from BLE and are cleared when the BLE link drops.
 typedef struct {
-    // Drive Dynamics
-    uint16_t speed_mph;
-    uint8_t gear;
+    // Drive Dynamics (CAN). Marked unknown 2 s after they stop arriving.
+    uint16_t speed_mph; // valid while speed_known
+    uint8_t gear;       // 1 P, 2 R, 3 N, 4 D, 0 unknown
 
-    // Battery & Power
-    int8_t soc_percent;
-    int16_t battery_temp_c;
+    // Battery & Power (CAN)
+    int8_t soc_percent;     // valid while charge_known
+    int16_t battery_temp_c; // not read yet
+    bool charging;          // valid while charge_known
 
-    // Climate State
-    int8_t driver_temp_setpoint;
-    bool hvac_is_on;
+    // Climate State (CAN)
+    int16_t driver_temp_setpoint; // tenths of a degree C (150 = LO, 280 = HI), valid while climate_known
+    bool hvac_is_on;              // valid while climate_known
+    int16_t inside_temp;          // cabin estimate, tenths of a degree C, valid while temps_known
+    int16_t outside_temp;         // tenths of a degree C, valid while temps_known
+
+    // Car status (BLE)
+    bool locked; // valid while lock_known
+    bool asleep; // valid while sleep_known
+
+    // Which values have been read
+    bool speed_known;
+    bool charge_known;
+    bool climate_known;
+    bool temps_known;
+    bool lock_known;
+    bool sleep_known;
 } VehicleState_t;
 
 // Externally accessible thread-safe state
