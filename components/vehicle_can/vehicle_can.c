@@ -2,7 +2,8 @@
 // state to a callback. The decoding itself is in vehicle_can_decode.c.
 //
 // Threading: the TWAI ISR copies wanted frames to a queue. Only can_task decodes them and
-// calls the state callback.
+// calls the state callback. While a capture is on, the ISR also copies every standard-ID data
+// frame to the capture queue, which one other task (the serial console) reads.
 
 #include "vehicle_can.h"
 
@@ -23,11 +24,17 @@ static const char *TAG = "VEHICLE_CAN";
 #define TASK_STACK 4096
 #define TASK_PRIORITY 5
 #define TASK_CORE 0
+#define CAPTURE_QUEUE_LENGTH 128
 
 static QueueHandle_t s_rx_queue;
 static vehicle_can_config_t s_config;
 static _Atomic(vehicle_can_state_cb_t) s_state_cb;
 static bool s_started;
+static atomic_bool s_running; // the TWAI node is enabled and receiving
+
+static QueueHandle_t s_capture_queue; // created by the first capture, then kept
+static atomic_bool s_capture_on;
+static atomic_uint_least32_t s_capture_dropped;
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
@@ -45,15 +52,24 @@ static bool on_twai_rx_done(twai_node_handle_t node, const twai_rx_done_event_da
 
     // The driver calls this once per received frame, so read it once.
     // (Calling receive again returns the same frame, so a loop here never ends.)
-    // Keep only the standard-ID data frames we decode, and pass them to the task.
-    if (twai_node_receive_from_isr(node, &rx_msg) == ESP_OK && !rx_msg.header.ide && !rx_msg.header.rtr &&
-        vehicle_can_is_wanted_id(rx_msg.header.id)) {
-        vehicle_can_frame_t frame = {
-            .id = rx_msg.header.id,
-            .dlc = rx_msg.header.dlc > 8 ? 8 : (uint8_t)rx_msg.header.dlc,
-        };
-        memcpy(frame.data, rx_data, frame.dlc);
-        xQueueSendFromISR(s_rx_queue, &frame, &task_woken); // if the queue is full, the frame is dropped
+    // Keep only standard-ID data frames. Pass the ones we decode to the task, and all of them
+    // to the capture queue while a capture is on.
+    if (twai_node_receive_from_isr(node, &rx_msg) == ESP_OK && !rx_msg.header.ide && !rx_msg.header.rtr) {
+        const bool wanted = vehicle_can_is_wanted_id(rx_msg.header.id);
+        const bool capture = atomic_load(&s_capture_on);
+        if (wanted || capture) {
+            vehicle_can_frame_t frame = {
+                .id = rx_msg.header.id,
+                .dlc = rx_msg.header.dlc > 8 ? 8 : (uint8_t)rx_msg.header.dlc,
+            };
+            memcpy(frame.data, rx_data, frame.dlc);
+            if (wanted) {
+                xQueueSendFromISR(s_rx_queue, &frame, &task_woken); // if the queue is full, the frame is dropped
+            }
+            if (capture && xQueueSendFromISR(s_capture_queue, &frame, &task_woken) != pdTRUE) {
+                atomic_fetch_add(&s_capture_dropped, 1);
+            }
+        }
     }
 
     // Tells FreeRTOS to context switch if the queue woke up a higher-priority task
@@ -103,6 +119,7 @@ static void can_task(void *arg) {
         vTaskDelete(NULL);
         return;
     }
+    atomic_store(&s_running, true);
 
     vehicle_can_frame_t frame;
     while (1) {
@@ -158,4 +175,29 @@ esp_err_t vehicle_can_start(const vehicle_can_config_t *config) {
     }
     s_started = true;
     return ESP_OK;
+}
+
+esp_err_t vehicle_can_capture_start(void) {
+    if (!atomic_load(&s_running) || atomic_load(&s_capture_on)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_capture_queue == NULL) {
+        s_capture_queue = xQueueCreate(CAPTURE_QUEUE_LENGTH, sizeof(vehicle_can_frame_t));
+        if (s_capture_queue == NULL) {
+            return ESP_ERR_NO_MEM;
+        }
+    }
+    xQueueReset(s_capture_queue); // drop anything left from the last capture
+    atomic_store(&s_capture_dropped, 0);
+    atomic_store(&s_capture_on, true); // after the queue is ready, as the ISR uses it from here on
+    return ESP_OK;
+}
+
+bool vehicle_can_capture_read(vehicle_can_frame_t *frame, uint32_t timeout_ms) {
+    return s_capture_queue != NULL && xQueueReceive(s_capture_queue, frame, pdMS_TO_TICKS(timeout_ms)) == pdPASS;
+}
+
+uint32_t vehicle_can_capture_stop(void) {
+    atomic_store(&s_capture_on, false);
+    return (uint32_t)atomic_load(&s_capture_dropped);
 }

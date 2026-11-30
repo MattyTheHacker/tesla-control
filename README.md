@@ -46,8 +46,14 @@ Open it with `idf.py -p PORT monitor`, then press Enter for the `tesla>` prompt.
 | `temp 21.5` | Set the cabin temperature, 15.0 to 28.0 C |
 | `seat-heat 0-3` | Set the driver's seat heater level |
 | `play`, `next`, `prev`, `volume up\|down` | Media controls |
+| `can-ids [seconds]` | List every CAN ID seen (default 5 s), with its frame count, rate and last frame |
+| `can-watch [-t seconds] <id>...` | Show a frame from each CAN ID (hex, up to 8) whenever its data changes (default 30 s). Press Enter to stop early |
 
 Car commands are only sent while the BLE link is up. The result of each one appears in the log.
+
+### Checking CAN signals
+
+Several CAN signals in `components/vehicle_can/vehicle_can_decode.c` are unconfirmed on newer cars. To check one, run `can-ids` with the car awake to see which IDs your car sends. Then `can-watch` the ID while you change what it should carry, such as `can-watch 2F3` while turning the temperature up and down. The CAN reading stays listen-only throughout.
 
 ## Resetting
 
