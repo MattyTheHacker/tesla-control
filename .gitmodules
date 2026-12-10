@@ -1,4 +1,4 @@
 [submodule "components/tesla_ble"]
 	path = components/tesla_ble
 	url = https://github.com/yoziru/tesla-ble.git
-	branch = main
+	# .github/workflows/bump-tesla-ble.yml moves this to upstream's latest release
