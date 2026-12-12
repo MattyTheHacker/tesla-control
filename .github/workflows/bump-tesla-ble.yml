@@ -1,0 +1,186 @@
+name: Bump tesla_ble
+
+# Moves components/tesla_ble to upstream's latest release and opens a pull request. This replaces
+# Dependabot's gitsubmodule updater, which only follows a branch's newest commit (never a release
+# tag) and can't refresh dependencies.lock, whose manifest_hash changes with the library's version.
+#
+# The commit is made through the git data API with an app token, because main requires signed
+# commits: GitHub signs a commit an app token creates, so long as the request carries no author,
+# committer or signature of its own. The app token also lets the pull request start CI, which one
+# opened with GITHUB_TOKEN would not.
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+
+permissions:
+  contents: read
+  pull-requests: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  bump:
+    name: Bump tesla_ble to the latest release
+    # The commit is based on the checkout, so only run from main
+    if: github.repository == 'MattyTheHacker/tesla-control' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SUBMODULE: components/tesla_ble
+      BRANCH: deps/tesla-ble
+      MESSAGE_PREFIX: Bump tesla_ble to
+    steps:
+      - name: Generate Access Token
+        uses: actions/create-github-app-token@v3
+        id: generate-token
+        with:
+          client-id: ${{ vars.PR_AUTO_UPDATE_CLIENT_ID }}
+          private-key: ${{ secrets.PR_AUTO_UPDATE_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: tesla-control
+
+      - uses: actions/checkout@v7
+
+      - name: Find the latest release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "base-sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          url="$(git config --file .gitmodules --get "submodule.$SUBMODULE.url")"
+          upstream="${url#git@github.com:}"
+          upstream="${upstream#https://github.com/}"
+          upstream="${upstream%.git}"
+          tag="$(gh api "repos/$upstream/releases/latest" --jq .tag_name)"
+          target="$(gh api "repos/$upstream/commits/$tag" --jq .sha)"
+          held="$(git rev-parse "HEAD:$SUBMODULE")"
+          {
+            echo "upstream=$upstream"
+            echo "tag=$tag"
+            echo "target=$target"
+          } >> "$GITHUB_OUTPUT"
+
+          if [ "$held" = "$target" ]; then
+            echo "$SUBMODULE is already at $tag."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Never move backwards, e.g. if we are pinned to a newer commit than the release
+          status="$(gh api "repos/$upstream/compare/$held...$target" --jq .status)"
+          if [ "$status" != "ahead" ]; then
+            echo "::notice::$tag is $status of the pinned ${held:0:7}, so it is not proposed."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if git fetch --quiet --depth 1 origin "refs/heads/$BRANCH" 2>/dev/null; then
+            tip="$(git rev-parse FETCH_HEAD)"
+
+            # Already proposed: the branch holds this release and a pull request, open or closed,
+            # was raised from it. A closed one stays closed; delete the branch to raise it again.
+            raised="$(gh pr list --head "$BRANCH" --state all --json headRefOid \
+              --jq "map(select(.headRefOid == \"$tip\")) | length")"
+            if [ "$(git rev-parse "FETCH_HEAD:$SUBMODULE")" = "$target" ] && [ "$raised" != 0 ]; then
+              echo "$BRANCH already moves $SUBMODULE to $tag."
+              echo "changed=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+
+            # Don't overwrite commits pushed by hand to the open pull request
+            open="$(gh pr list --head "$BRANCH" --state open --json number --jq length)"
+            if [ "$open" != 0 ] && [[ "$(git log -1 --format=%s FETCH_HEAD)" != "$MESSAGE_PREFIX "* ]]; then
+              echo "::warning::$BRANCH has commits this workflow didn't make, so $tag is not proposed. Merge or close its pull request first."
+              echo "changed=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          echo "$SUBMODULE ${held:0:7} -> $tag (${target:0:7})"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Refresh dependencies.lock
+        if: steps.release.outputs.changed == 'true'
+        env:
+          TARGET: ${{ steps.release.outputs.target }}
+        # Only dependencies.lock is taken. If the release needs sdkconfig changes too, the Build
+        # check on the pull request reports them. Keep the image in step with build.yml.
+        run: |
+          git submodule update --init "$SUBMODULE"
+          git -C "$SUBMODULE" checkout --quiet "$TARGET"
+          docker run --rm -v "$GITHUB_WORKSPACE:/project" -w /project espressif/idf:v6.1.1 bash -c '
+            git config --global --add safe.directory "*"
+            . "$IDF_PATH/export.sh" > /dev/null
+            idf.py reconfigure > /dev/null'
+          git diff -- dependencies.lock
+
+      - name: Commit the new pointer, signed by GitHub
+        if: steps.release.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+          BASE_SHA: ${{ steps.release.outputs.base-sha }}
+          TAG: ${{ steps.release.outputs.tag }}
+          TARGET: ${{ steps.release.outputs.target }}
+        run: |
+          base_tree="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$BASE_SHA" --jq .tree.sha)"
+          # A submodule pointer is a 160000 tree entry holding a commit, which the blob-only
+          # endpoints can't write
+          jq -n --arg base "$base_tree" --arg path "$SUBMODULE" --arg sha "$TARGET" \
+            --rawfile lock dependencies.lock \
+            '{base_tree: $base, tree: [
+              {path: $path, mode: "160000", type: "commit", sha: $sha},
+              {path: "dependencies.lock", mode: "100644", type: "blob", content: $lock}
+            ]}' > tree.json
+          tree="$(gh api "repos/$GITHUB_REPOSITORY/git/trees" --method POST --input tree.json --jq .sha)"
+
+          # No author, committer or signature: any of the three stops GitHub signing it
+          commit="$(gh api "repos/$GITHUB_REPOSITORY/git/commits" --method POST --jq .sha \
+            -f message="$MESSAGE_PREFIX $TAG" -f tree="$tree" -f "parents[]=$BASE_SHA")"
+          verification="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$commit" \
+            --jq '"\(.verification.verified) (\(.verification.reason))"')"
+          echo "signature: $verification"
+          if [[ "$verification" != "true "* ]]; then
+            echo "::error::GitHub didn't sign $commit, and main requires signed commits."
+            exit 1
+          fi
+
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --silent 2>/dev/null; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH" --method PATCH --silent -f sha="$commit" -F force=true
+          else
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" --method POST --silent -f ref="refs/heads/$BRANCH" -f sha="$commit"
+          fi
+
+      - name: Open the pull request
+        if: steps.release.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+          UPSTREAM: ${{ steps.release.outputs.upstream }}
+        run: |
+          title="$MESSAGE_PREFIX $TAG"
+          cat > pr-body.md <<BODY
+          Moves \`$SUBMODULE\` to upstream's [$TAG](https://github.com/$UPSTREAM/releases/tag/$TAG) release and refreshes \`dependencies.lock\`.
+
+          Raised by [\`bump-tesla-ble.yml\`]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/main/.github/workflows/bump-tesla-ble.yml).
+          BODY
+
+          open="$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$open" ]; then
+            gh pr edit "$open" --title "$title" --body-file pr-body.md
+            echo "Pull request #$open now moves to $TAG."
+            exit 0
+          fi
+          gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "$title" \
+            --body-file pr-body.md \
+            --label dependencies \
+            --label submodules
